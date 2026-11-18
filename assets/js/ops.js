@@ -13,6 +13,13 @@
  *  发布公告 / 设配额 / 看用量，切换到别的账号登录时立刻生效。
  * ============================================================ */
 import { store, uid } from './store.js';
+import { notifyOpsChanged } from './cloud-config.js';
+
+/* 运营数据写完后统一推送到云端（普通用户/没填口令会自动跳过） */
+function save() {
+  store.save();
+  notifyOpsChanged();
+}
 
 export const QUOTA_KINDS = ['text', 'image', 'video'];
 export const KIND_LABEL = { text: '文本', image: '图像', video: '视频' };
@@ -53,18 +60,18 @@ export const notices = {
       by
     };
     opsData().notices.unshift(n);
-    store.save();
+    save();
     return n;
   },
   update(id, patch) {
     const n = opsData().notices.find(x => x.id === id);
-    if (n) { Object.assign(n, patch); store.save(); }
+    if (n) { Object.assign(n, patch); save(); }
     return n;
   },
   remove(id) {
     const o = opsData();
     o.notices = o.notices.filter(x => x.id !== id);
-    store.save();
+    save();
   },
   unread(account) {
     if (!account) return 0;
@@ -111,7 +118,7 @@ export const invites = {
       usedAt: 0
     };
     o.invites.unshift(it);
-    store.save();
+    save();
     return it;
   },
   find(code) {
@@ -121,7 +128,7 @@ export const invites = {
   remove(id) {
     const o = opsData();
     o.invites = o.invites.filter(x => x.id !== id);
-    store.save();
+    save();
   },
   /* 注册时核销：标记已用，并把奖励额度挂到该用户身上 */
   consume(code, account) {
@@ -130,7 +137,7 @@ export const invites = {
     if (it.usedBy) return { ok: false, msg: `这个邀请码已被使用（${it.usedBy}）` };
     it.usedBy = account;
     it.usedAt = Date.now();
-    store.save();
+    save();
     return { ok: true, invite: it };
   },
   stats() {
@@ -153,12 +160,12 @@ export const defaultModels = {
   set(type, patch) {
     const o = opsData();
     o.defaults[type] = { ...(o.defaults[type] || {}), ...patch };
-    store.save();
+    save();
   },
   clear(type) {
     const o = opsData();
     delete o.defaults[type];
-    store.save();
+    save();
   },
   isCustom(type) {
     const d = defaultModels.get(type);
@@ -176,7 +183,7 @@ export const quota = {
   set(kind, n) {
     const o = opsData();
     o.quota[kind] = Math.max(0, Math.round(Number(n) || 0));
-    store.save();
+    save();
   },
   /* 单账号覆盖：n 传 null / '' 表示恢复跟随全局 */
   setUser(account, kind, n) {
@@ -189,7 +196,7 @@ export const quota = {
     } else {
       (o.userQuota[account] = o.userQuota[account] || {})[kind] = Math.max(0, Math.round(Number(n) || 0));
     }
-    store.save();
+    save();
   },
   userOf(account) {
     return opsData().userQuota[account] || {};
@@ -250,7 +257,7 @@ export const platformModels = {
       createdAt: Date.now()
     };
     a.push(it);
-    store.save();
+    save();
     return it;
   },
   update(id, patch = {}) {
@@ -265,13 +272,13 @@ export const platformModels = {
     if (patch.daily !== undefined) next.daily = Math.max(0, Math.round(Number(patch.daily) || 0));
     if (patch.enabled !== undefined) next.enabled = !!patch.enabled;
     Object.assign(it, next);
-    store.save();
+    save();
     return it;
   },
   remove(id) {
     const o = opsData();
     o.models = migrateModels().filter(x => x.id !== id);
-    store.save();
+    save();
   },
   byId(id) {
     return migrateModels().find(x => x.id === id) || null;

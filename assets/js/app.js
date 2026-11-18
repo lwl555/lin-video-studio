@@ -6,6 +6,7 @@ import { usageReport } from './storage.js';
 import { openSupport } from './support.js';
 import { openNotices } from './notice-ui.js';
 import { notices } from './ops.js';
+import { pullConfig } from './cloud-config.js';
 import { todaySummary, QUOTA_KINDS, KIND_LABEL } from './usage.js';
 import { tierInfo, balanceOf } from './points.js';
 import * as Home from './views/home.js';
@@ -359,5 +360,9 @@ function bootApp() {
 }
 
 /* 等模块图求值完成再启动：views/* 与 app.js 之间存在循环 import，
-   直接在模块顶层启动会在 home.js 还没求值完时渲染，读到 TDZ 里的常量（MODES）报错。 */
-queueMicrotask(initAuth);
+   直接在模块顶层启动会在 home.js 还没求值完时渲染，读到 TDZ 里的常量（MODES）报错。
+   启动前先从云端拉一次默认模型 / 公告 / 额度配置；1.5 秒内没响应就用本机继续，绝不卡登录。 */
+queueMicrotask(async () => {
+  try { await pullConfig(); } catch { /* 云端不可用不影响本地使用 */ }
+  initAuth();
+});

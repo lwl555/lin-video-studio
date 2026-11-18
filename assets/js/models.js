@@ -136,8 +136,8 @@ function resolveConn(sel, type) {
   if (sel && sel.id && sel.id !== '__backend' && (sel.baseUrl || sel.apiKey)) {
     const base = String(sel.baseUrl || '').replace(/\/+$/, '');
     if (!base) throw new Error('这个模型没填 Base URL，去「模型接入 → 我的模型」补全');
-    if (!sel.apiKey) throw new Error('这个模型没填 API Key，去「模型接入 → 我的模型」补全');
-    return { baseUrl: base, apiKey: sel.apiKey, model: sel.model || '', own: true, entry: null };
+    /* API Key 可选：自建 GPU / ComfyUI 桥接这类本地模型不需要 Key */
+    return { baseUrl: base, apiKey: sel.apiKey || '', model: sel.model || '', own: true, entry: null };
   }
   /* 3) 平台默认：第一条平台模型，或内置 Agnes 通道 */
   const b = backendProvider(type);
@@ -312,7 +312,11 @@ export async function genVideo(prompt, { provider, feature, images = [], duratio
   const base = p.baseUrl;                                          // 例如 https://api.agnes-ai.cn/v1
   /* Agnes Video 2.5：创建在 {base}/videos，轮询在 {origin}/agnesapi（注意不带 /v1）；
      其它家（用户自带）走通用的 /video/generations + /video/status */
-  const isAgnes = p.own ? /agnes-ai\.(cn|com)/i.test(base) : true;
+  /* 按实际地址判断走哪套接口，不再看 own：
+     agnes 域名 → Agnes 自有 /videos + /agnesapi；
+     自建 GPU（ComfyUI 桥接）等 → 通用 /video/generations + /video/status。
+     旧写法 `p.own ? ... : true` 会把平台里配的 GPU 模型误判成 Agnes。 */
+  const isAgnes = !base || /agnes-ai\.(cn|com)/i.test(base);
   const origin = base.replace(/\/(?:v1|v3|api\/v3)\/?$/, '');
   const submitPath = isAgnes ? '/videos' : '/video/generations';
   const pollUrl = id => isAgnes

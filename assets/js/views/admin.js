@@ -11,6 +11,7 @@ import { notices, invites, defaultModels, platformModels, quota, fmtDate, KIND_L
 import { overview, dailySeries, resetToday } from '../usage.js';
 import { openSupport, copyText, inviteMessage } from '../support.js';
 import { backendProvider } from '../backend.js';
+import { cloudToken, cloudInfo, testCloud, pushConfig, pullConfig } from '../cloud-config.js';
 import { TIERS, TIER_ORDER, RECHARGE, adminRows, costBoard, grant, setTier } from '../points.js';
 
 const TABS = [
@@ -20,7 +21,8 @@ const TABS = [
   { k: 'usage', label: '用量统计' },
   { k: 'notice', label: '公告' },
   { k: 'invite', label: '邀请奖励' },
-  { k: 'models', label: '默认模型' }
+  { k: 'models', label: '默认模型' },
+  { k: 'cloud', label: '云端后台' }
 ];
 
 const KIND_ICON = { text: 'agent', image: 'image', video: 'video' };
@@ -67,6 +69,7 @@ export function render(root) {
       case 'notice': return noticeSection();
       case 'invite': return inviteSection();
       case 'models': return modelsSection();
+      case 'cloud': return cloudSection();
       default: return overviewSection();
     }
   }
@@ -529,12 +532,91 @@ export function render(root) {
     );
   }
 
+  /* ---------------- 云端后台（统一调控默认模型 / 公告 / 额度） ---------------- */
+  function cloudSection() {
+    const info = cloudInfo();
+    const tokenInp = h('input', {
+      class: 'form-input', type: 'password',
+      value: cloudToken.get(), placeholder: '填你在 Supabase 设的 PAVO_ADMIN_TOKEN'
+    });
+    const statusBox = h('div', { class: 'hint', style: { margin: '10px 0 0', lineHeight: '1.7' } });
+
+    function paintStatus(extra = '') {
+      const t = cloudInfo();
+      const ok = t.ok === true;
+      const when = t.at ? new Date(t.at).toLocaleString('zh-CN') : '还没同步过';
+      statusBox.innerHTML = '';
+      statusBox.append(
+        h('div', {}, '连接状态：' + (ok ? '已连通云端' : (t.msg ? '未连通 · ' + t.msg : '还没测试'))),
+        h('div', {}, '最近同步：' + when),
+        extra ? h('div', { style: { color: 'var(--ok)', marginTop: '4px' } }, extra) : h('div', {})
+      );
+    }
+    paintStatus();
+
+    const saveToken = () => {
+      cloudToken.set(tokenInp.value.trim());
+      toast('管理口令已保存', 'ok');
+    };
+
+    const card = h('div', { class: 'adm-card' },
+      h('div', { class: 'adm-card-title' }, '云端后台（远程统一调控）'),
+      h('div', { class: 'hint', style: { margin: '0 0 14px' } },
+        '连上之后，你在这里改的默认模型 / 公告 / 每日额度，会自动同步给所有用户；' +
+        '别人打开平台时会自动拉取。登录、作品、项目仍存在各自手机里，不会被动到。'),
+      h('div', { class: 'form-group' },
+        h('label', { class: 'form-label' }, '云端管理口令（只存在你这台设备）'), tokenInp,
+        h('div', { class: 'hint', style: { marginTop: '6px' } },
+          '在 Supabase 的 Edge Functions → pavo-config → Secrets 里设的 PAVO_ADMIN_TOKEN。填一次就行。')),
+      h('div', { class: 'adm-acts' },
+        h('button', { class: 'btn-ghost', onclick: saveToken }, '保存口令'),
+        h('button', {
+          class: 'btn-ghost', onclick: async () => {
+            const r = await testCloud();
+            paintStatus(r.ok ? `测试成功${r.at ? '，云端有配置' : '，云端还是空的'}` : '');
+            if (!r.ok) toast('连不上：' + r.msg, 'err');
+            else toast(r.at ? '云端连接正常' : '云端可达，还没配置', 'ok');
+          }
+        }, '测试连接'),
+        h('button', {
+          class: 'btn-primary', onclick: async () => {
+            const r = await pushConfig();
+            if (r.ok) { paintStatus('已推送到云端'); toast('已推送，所有用户下次打开即可看到', 'ok'); }
+            else toast('推送失败：' + r.msg, 'err');
+          }
+        }, '立即推送到云端'),
+        h('button', {
+          class: 'btn-ghost', onclick: async () => {
+            const r = await pullConfig();
+            if (r.ok) { paintStatus('已从云端下拉配置'); toast('已拉取云端配置', 'ok'); draw(); }
+            else toast('拉取失败：' + r.msg, 'err');
+          }
+        }, '从云端下拉')),
+      statusBox);
+
+    return h('div', {},
+      card,
+      h('div', { class: 'adm-card' },
+        h('div', { class: 'adm-card-title' }, '部署步骤（只做一次）'),
+        h('div', { class: 'hint', style: { margin: '0', lineHeight: '1.9' } },
+          '1）Supabase 控制台 → SQL Editor → 粘贴 supabase/sql/pavo_config.sql 跑一次（建表）。' ,
+          h('br'),
+          '2）Edge Functions → 新建 pavo-config → 粘贴 supabase/functions/pavo-config/index.ts →',
+          h('br'),
+          '   关掉 Verify JWT → Deploy。',
+          h('br'),
+          '3）在那个函数的 Secrets 里加一条 PAVO_ADMIN_TOKEN，值自己编一串长口令，填到上面。',
+          h('br'),
+          '4）点「测试连接」，看到已连通就成了。之后改默认模型会自动同步。'
+        )));
+  }
+
   /* ---------------- 平台默认模型（可配多条 · 每条独立限额） ---------------- */
   function modelsSection() {
     const presetModels = {
       text: ['agnes-3.0-flash', 'agnes-2.0-flash', 'agnes-2.5-pro', 'deepseek-chat', 'glm-4.6'],
       image: ['agnes-image-2.5-flash', 'agnes-image-2.1-flash', 'cogview-4'],
-      video: ['agnes-video-2.5-flash']
+      video: ['agnes-video-2.5-flash', 'wan2.2']
     };
 
     function pick(sel, opts, value) {
@@ -641,6 +723,24 @@ export function render(root) {
       typeCard('text'),
       typeCard('image'),
       typeCard('video'),
+      h('div', { class: 'adm-card' },
+        h('div', { class: 'adm-card-title' }, '一键添加我的 GPU 模型'),
+        h('div', { class: 'hint', style: { margin: '0 0 12px' } },
+          '点一下就把你自己 GPU 上的 Wan2.2 加进视频模型（地址可改）。加完记得把 App 里的视频生成切到它。'),
+        h('div', { class: 'adm-acts' },
+          h('button', {
+            class: 'btn-primary', onclick: () => {
+              const has = platformModels.list('video').some(x => x.baseUrl && /seetacloud\.com/i.test(x.baseUrl));
+              if (has) return toast('GPU 模型已经加过了，直接在上面改地址就行', 'err');
+              platformModels.add('video', {
+                name: '我的 GPU · Wan2.2', model: 'wan2.2',
+                baseUrl: 'https://u1291586-79491247a2b3.west.seetacloud.com:8443',
+                apiKey: '', meter: 'count', daily: 0
+              });
+              toast('已添加，去上面这条把地址改成你 GPU 当前的公网地址', 'ok');
+              draw();
+            }
+          }, '+ 添加 GPU 模型（Wan2.2）'))),
       h('div', { class: 'adm-card' },
         h('div', { class: 'hint', style: { margin: '0' } },
           '计量方式：按次 = 一次成功生成计 1 次（文本/图片推荐）；按积分 = 按价目表累计积分（视频推荐，4 秒和 12 秒不一样贵）。' +
