@@ -87,10 +87,15 @@ function initAuth() {
   }
 
   async function doRegister() {
-    const a = $('#reg-account').value.trim(), n = $('#reg-nick').value.trim(), p = $('#reg-pass').value;
+    const a = ($('#reg-account').value || '').trim();
+    const n = ($('#reg-nick').value || '').trim();
+    const p = $('#reg-pass').value || '';
+    const p2 = $('#reg-pass2')?.value ?? '';
     const invite = ($('#reg-invite')?.value || '').trim();
     if (!a || !n || !p) return fail('#reg-error', '请填写完整信息');
+    if (!/^\d{5,12}$/.test(a)) return fail('#reg-error', 'QQ 号要填 5-12 位数字');
     if (p.length < 6) return fail('#reg-error', '密码至少 6 位');
+    if (p !== p2) return fail('#reg-error', '两次输入的密码不一致');
     if (invite && !/^[A-Za-z0-9-]{4,24}$/.test(invite)) {
       return fail('#reg-error', '邀请码格式不对，一般是 LIN-XXXXXX 这种');
     }

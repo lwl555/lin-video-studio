@@ -12,6 +12,7 @@ import { overview, dailySeries, resetToday } from '../usage.js';
 import { openSupport, copyText, inviteMessage } from '../support.js';
 import { backendProvider } from '../backend.js';
 import { cloudToken, cloudInfo, testCloud, pushConfig, pullConfig } from '../cloud-config.js';
+import { cloudAuth, syncUsersToLocal } from '../cloud-auth.js';
 import { TIERS, TIER_ORDER, RECHARGE, adminRows, costBoard, grant, setTier } from '../points.js';
 
 const TABS = [
@@ -40,6 +41,7 @@ export function render(root) {
 
   let tab = 'overview';
   let editingNoticeId = '';
+  let usersSynced = false;
   const page = h('div', { class: 'page admin-page' });
   root.append(page);
 
@@ -228,6 +230,12 @@ export function render(root) {
 
   /* ---------------- 用户与额度 ---------------- */
   function usersSection() {
+    /* 进页面自动从云端拉一次用户（已填管理口令才拉），拉到后重绘 */
+    if (!usersSynced && cloudToken.get()) {
+      usersSynced = true;
+      syncUsersToLocal().then(r => { if (r.ok) draw(); }).catch(() => {});
+    }
+
     const list = store.list('users');
     const o = overview();
 
@@ -290,10 +298,12 @@ export function render(root) {
           isAdminRow ? null : h('button', {
             class: 'node-btn' + (r.approved ? '' : ' primary'),
             onclick: async () => {
+              const next = !r.approved;
+              const res = await cloudAuth.approve(r.account, next);
+              if (!res.ok) { toast('操作失败：' + (res.error || '检查云端后台的管理口令'), 'err'); return; }
               const u = store.list('users').find(x => x.account === r.account);
-              if (!u) return;
-              u.approved = !u.approved; store.save();
-              toast(u.approved ? `已授权 ${u.nick}` : `已撤销 ${u.nick} 的授权`, 'ok');
+              if (u) { u.approved = next; store.save(); }
+              toast(next ? `已通过 ${r.nick}` : `已撤销 ${r.nick} 的授权`, 'ok');
               draw();
             }
           }, r.approved ? '撤销授权' : '通过授权'),
@@ -304,7 +314,9 @@ export function render(root) {
           isAdminRow ? null : h('button', {
             class: 'node-btn',
             onclick: async () => {
-              if (!await confirm(`删除账号「${r.nick}」（${r.account}）？历史用量会保留。`)) return;
+              if (!await confirm(`删除账号「${r.nick}」（${r.account}）？删除后无法再登录，历史用量会保留。`)) return;
+              const res = await cloudAuth.remove(r.account);
+              if (!res.ok) { toast('删除失败：' + (res.error || '检查云端后台的管理口令'), 'err'); return; }
               const arr = store.list('users');
               const i = arr.findIndex(x => x.account === r.account);
               if (i >= 0) { arr.splice(i, 1); store.save(); }
@@ -316,14 +328,22 @@ export function render(root) {
     return h('div', {},
       h('div', { class: 'adm-card' }, globalRow),
       h('div', { class: 'adm-card' },
-        h('div', { class: 'adm-card-title' }, `账号列表（${list.length} 个用户）`),
-        h('div', { class: 'hint', style: { margin: '0 0 12px' } },
-          '授权状态、每日额度都能单独调。留空表示跟随上面的默认值。'),
+        h('div', { class: 'adm-card-head' },
+          h('div', { class: 'adm-card-title', style: { marginBottom: 0 } }, `账号列表（${list.length} 个用户）`),
+          h('button', {
+            class: 'node-btn', onclick: async () => {
+              const res = await syncUsersToLocal();
+              if (res.ok) { toast(`已从云端同步 ${res.count} 个账号`, 'ok'); draw(); }
+              else toast('同步失败：' + (res.error || '检查云端后台的管理口令'), 'err');
+            }
+          }, '从云端刷新')),
+        h('div', { class: 'hint', style: { margin: '8px 0 12px' } },
+          '账号和申请都存在云端，别人在哪台设备注册这里都能看到；点「通过授权」他才登录得了。'),
         rows.length ? h('div', { class: 'adm-users' }, ...rows.filter(Boolean))
-          : h('div', { class: 'adm-empty' }, '还没有其他账号。让朋友在登录页点「申请授权」注册，或用邀请码注册。')),
+          : h('div', { class: 'adm-empty' }, '还没有其他账号。让朋友在登录页点「申请授权」用 QQ 号注册，或用邀请码注册。')),
       h('div', { class: 'adm-card' },
         h('div', { class: 'hint', style: { margin: '0' } },
-          '说明：这套工作台是本地运行、数据存在本机浏览器里的。如果有人换了一台电脑，需要在那台机器上重新申请账号；用量统计也只统计本机发生过的调用。')));
+          '账号与申请已上云：别人任何设备注册，你这里都能审批。用量统计仍按各设备本地记录，仅供参考。')));
   }
 
   /* ---------------- 用量统计 ---------------- */

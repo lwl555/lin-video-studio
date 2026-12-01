@@ -115,63 +115,81 @@ function findInvite(code) {
 
 export const auth = {
   async login(account, pass) {
-    const hash = await sha256(pass);
-    if (account === ADMIN.account) {
+    const acct = String(account || '').trim();
+
+    /* 内置管理员仍在本机校验（不需要注册） */
+    if (acct === ADMIN.account) {
+      const hash = await sha256(pass);
       if (hash !== ADMIN.passHash) return { ok: false, code: 'BAD_PASS', msg: '密码不太对，再核对一下' };
       const s = { account: ADMIN.account, nick: ADMIN.nick, role: 'admin' };
       store.set({ session: s });
       return { ok: true, user: s };
     }
-    const u = S.users.find(x => x.account === account);
-    if (!u) return { ok: false, code: 'NO_USER', msg: '这个手机号还没有开通账号' };
-    if (u.passHash !== hash) return { ok: false, code: 'BAD_PASS', msg: '密码不太对，再核对一下' };
-    if (!u.approved) return { ok: false, code: 'PENDING', msg: '账号还在等管理员授权' };
-    const s = { account: u.account, nick: u.nick, role: u.role === 'admin' ? 'admin' : 'user' };
+
+    /* 普通用户：账号密码都在云端校验（动态 import 避免循环依赖） */
+    let cloudAuth;
+    try { ({ cloudAuth } = await import('./cloud-auth.js')); }
+    catch { return { ok: false, code: 'NO_CLOUD', msg: '云端账号服务没加载上，刷新页面再试' }; }
+
+    const r = await cloudAuth.login(acct, String(pass || ''));
+    if (!r.ok) return { ok: false, code: r.code || 'LOGIN_FAIL', msg: r.error || '登录失败' };
+
+    const u = r.user || {};
+    const s = { account: u.account || acct, nick: u.nick || acct, role: u.role === 'admin' ? 'admin' : 'user' };
+
+    /* 顺手把用户补进本地缓存，后台列表 / 用量统计能显示 */
+    const ex = S.users.find(x => x.account === s.account);
+    if (ex) { ex.nick = s.nick; ex.approved = true; ex.cloud = true; }
+    else S.users.push({ account: s.account, nick: s.nick, approved: true, cloud: true, createdAt: Date.now(), bonus: u.bonus || null });
+
     store.set({ session: s });
     return { ok: true, user: s };
   },
 
-  /* inviteCode 可选：带了有效邀请码 → 直接开通，并发放奖励额度 */
+  /* 注册：QQ 号 + 密码，云端存哈希；带有效邀请码直接开通 */
   async register(account, nick, pass, inviteCode = '') {
-    if (S.users.some(x => x.account === account)) {
-      return { ok: false, code: 'EXISTS', msg: '这个手机号已经申请过了，直接登录或找管理员' };
-    }
-    const u = {
-      account,
-      nick,
-      passHash: await sha256(pass),
-      approved: false,
-      createdAt: Date.now(),
-      invitedBy: '',
-      inviteCode: ''
-    };
-
+    const acct = String(account || '').trim();
+    const nk = String(nick || '').trim();
+    const pwd = String(pass || '');
     const code = String(inviteCode || '').trim();
-    if (code) {
-      const it = findInvite(code);
-      if (!it) return { ok: false, code: 'BAD_INVITE', msg: '邀请码不对，检查一下大小写和字母' };
-      if (it.usedBy) return { ok: false, code: 'USED_INVITE', msg: `这个邀请码已经被用掉了（${it.usedBy}）` };
-      it.usedBy = account;
-      it.usedAt = Date.now();
-      u.approved = true;
-      u.invitedBy = ADMIN.account;
-      u.inviteCode = it.code;
-      if (Number(it.extra) > 0) {
-        u.bonus = { extra: Math.round(Number(it.extra)), until: Date.now() + Math.max(1, Number(it.days) || 30) * INVITE_DAY };
-      }
+
+    if (!/^\d{5,12}$/.test(acct)) return { ok: false, code: 'BAD_ACCOUNT', msg: 'QQ 号要填 5-12 位数字' };
+    if (!nk) return { ok: false, code: 'BAD_NICK', msg: '昵称不能空' };
+    if (pwd.length < 6) return { ok: false, code: 'BAD_PASS', msg: '密码至少 6 位' };
+    if (S.users.some(x => x.account === acct)) {
+      return { ok: false, code: 'EXISTS', msg: '这个 QQ 号已经注册过了，直接登录' };
     }
 
-    S.users.push(u); persist();
+    let cloudAuth;
+    try { ({ cloudAuth } = await import('./cloud-auth.js')); }
+    catch { return { ok: false, code: 'NO_CLOUD', msg: '云端账号服务没加载上，刷新页面再试' }; }
 
-    /* 开户 + 邀请奖励（动态 import 避免 store ↔ points 循环依赖） */
+    const r = await cloudAuth.register(acct, nk, pwd, code);
+    if (!r.ok) return { ok: false, code: r.code || 'REG_FAIL', msg: r.error || '注册失败' };
+
+    /* 本地缓存（方便后台列表 / 用量；密码不落本地） */
+    const u = {
+      account: acct, nick: nk, approved: !!r.invited, cloud: true,
+      createdAt: Date.now(), inviteCode: String(code || '').toUpperCase(), bonus: r.bonus || null
+    };
+    S.users.push(u);
+
+    /* 邀请码本地也标记已用（同浏览器后台能立刻看到） */
+    if (r.invited) {
+      const it = findInvite(code);
+      if (it) { it.usedBy = acct; it.usedAt = Date.now(); }
+    }
+    persist();
+
+    /* 开户 + 邀请奖励（动态 import 避免循环依赖） */
     try {
       const { openAccount } = await import('./points.js');
-      openAccount(u.account, { invitedBy: u.invitedBy || '', viaInvite: !!u.inviteCode });
+      openAccount(acct, { invitedBy: r.invited ? ADMIN.account : '', viaInvite: !!r.invited });
     } catch (e) { console.warn('积分开户失败', e); }
 
-    return u.approved
-      ? { ok: true, invited: true, bonus: u.bonus || null, msg: '邀请码已生效，账号直接开通了' }
-      : { ok: true, invited: false, msg: '申请已提交，管理员授权后即可登录' };
+    return r.invited
+      ? { ok: true, invited: true, bonus: r.bonus || null, msg: '邀请码已生效，账号直接开通了' }
+      : { ok: true, invited: false, msg: r.msg || '申请已提交，管理员审核后即可登录' };
   },
 
   logout() { store.set({ session: null }); },
